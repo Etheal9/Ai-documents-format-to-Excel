@@ -1,4 +1,4 @@
-import type { SourceDocument, UploadBatchResponse } from './types';
+import type { SourceDocument, SourceDocumentUpdate, UploadBatchResponse } from './types';
 
 async function handleJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -25,5 +25,14 @@ export async function submitUploads(files: File[], splitPdf = false): Promise<Up
 
 export async function retryDocument(docId: string): Promise<SourceDocument> {
   const res = await fetch(`/api/documents/${docId}/retry`, { method: 'POST' });
+  return handleJson<SourceDocument>(res);
+}
+
+export async function updateDocument(docId: string, payload: SourceDocumentUpdate): Promise<SourceDocument> {
+  const res = await fetch(`/api/documents/${docId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
   return handleJson<SourceDocument>(res);
 }

@@ -4,13 +4,18 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.audit import run_math_audit
 from app.models import (
+    AuditDetails,
+    AuditStatus,
     DocumentHeader,
     DocumentType,
     ExtractedDocumentPayload,
     ExtractionStatus,
     LineItem,
+    LineItemInput,
     SourceDocumentResponse,
+    SourceDocumentUpdate,
     UploadResponse,
 )
 
@@ -51,6 +56,8 @@ def init_db(db_path: Path) -> None:
                 error_message TEXT,
                 document_type TEXT,
                 header_json TEXT,
+                audit_status TEXT,
+                audit_details_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -167,48 +174,74 @@ def claim_next_queued_document(db_path: Path) -> tuple[str, Path, str] | None:
         return row["id"], Path(row["file_path"]), row["mime_type"]
 
 
-def save_extraction_success(db_path: Path, doc_id: str, payload: ExtractedDocumentPayload) -> None:
+def _replace_document_content(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    document_type: DocumentType,
+    header: DocumentHeader,
+    line_items: list[LineItemInput],
+) -> None:
+    audit_status, audit_details = run_math_audit(header, line_items)
     now = _utc_now()
+    conn.execute(
+        """
+        UPDATE source_documents
+        SET extraction_status = ?, error_message = NULL, document_type = ?, header_json = ?,
+            audit_status = ?, audit_details_json = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            ExtractionStatus.READY.value,
+            document_type.value,
+            header.model_dump_json(),
+            audit_status.value,
+            audit_details.model_dump_json(),
+            now,
+            doc_id,
+        ),
+    )
+    conn.execute("DELETE FROM line_items WHERE source_document_id = ?", (doc_id,))
+    for idx, item in enumerate(line_items):
+        conn.execute(
+            """
+            INSERT INTO line_items (
+                id, source_document_id, position, sku, description, quantity, unit, unit_price, tax_amount, line_total
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                doc_id,
+                idx,
+                item.sku,
+                item.description,
+                item.quantity,
+                item.unit,
+                item.unit_price,
+                item.tax_amount,
+                item.line_total,
+            ),
+        )
+
+
+def save_extraction_success(db_path: Path, doc_id: str, payload: ExtractedDocumentPayload) -> None:
     with get_connection(db_path) as conn:
         exists = conn.execute("SELECT 1 FROM source_documents WHERE id = ?", (doc_id,)).fetchone()
         if exists is None:
             return
-        conn.execute(
-            """
-            UPDATE source_documents
-            SET extraction_status = ?, error_message = NULL, document_type = ?, header_json = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                ExtractionStatus.READY.value,
-                payload.document_type.value,
-                payload.header.model_dump_json(),
-                now,
-                doc_id,
-            ),
-        )
-        conn.execute("DELETE FROM line_items WHERE source_document_id = ?", (doc_id,))
-        for idx, item in enumerate(payload.line_items):
-            conn.execute(
-                """
-                INSERT INTO line_items (
-                    id, source_document_id, position, sku, description, quantity, unit, unit_price, tax_amount, line_total
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    doc_id,
-                    idx,
-                    item.sku,
-                    item.description,
-                    item.quantity,
-                    item.unit,
-                    item.unit_price,
-                    item.tax_amount,
-                    item.line_total,
-                ),
-            )
+        _replace_document_content(conn, doc_id, payload.document_type, payload.header, payload.line_items)
         conn.commit()
+
+
+def update_source_document(
+    db_path: Path, doc_id: str, update: SourceDocumentUpdate
+) -> SourceDocumentResponse | None:
+    with get_connection(db_path) as conn:
+        exists = conn.execute("SELECT 1 FROM source_documents WHERE id = ?", (doc_id,)).fetchone()
+        if exists is None:
+            return None
+        _replace_document_content(conn, doc_id, update.document_type, update.header, update.line_items)
+        conn.commit()
+    return get_source_document(db_path, doc_id)
 
 
 def mark_extraction_terminal(
@@ -271,6 +304,10 @@ def _row_to_source_document(conn: sqlite3.Connection, row: sqlite3.Row) -> Sourc
     ]
     header = DocumentHeader.model_validate(json.loads(row["header_json"])) if row["header_json"] else None
     doc_type = DocumentType(row["document_type"]) if row["document_type"] else None
+    audit_status = AuditStatus(row["audit_status"]) if row["audit_status"] else None
+    audit_details = (
+        AuditDetails.model_validate(json.loads(row["audit_details_json"])) if row["audit_details_json"] else None
+    )
     return SourceDocumentResponse(
         id=row["id"],
         upload_id=row["upload_id"],
@@ -282,9 +319,34 @@ def _row_to_source_document(conn: sqlite3.Connection, row: sqlite3.Row) -> Sourc
         document_type=doc_type,
         header=header,
         line_items=line_items,
+        audit_status=audit_status,
+        audit_details=audit_details,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _duplicate_key(doc: SourceDocumentResponse) -> tuple[str, str] | None:
+    if doc.header is None:
+        return None
+    vendor = " ".join((doc.header.vendor_name or "").lower().split())
+    number = " ".join((doc.header.document_number or "").lower().split())
+    if not vendor or not number:
+        return None
+    return vendor, number
+
+
+def _populate_duplicates(docs: list[SourceDocumentResponse]) -> list[SourceDocumentResponse]:
+    groups: dict[tuple[str, str], list[str]] = {}
+    for doc in docs:
+        key = _duplicate_key(doc)
+        if key is not None:
+            groups.setdefault(key, []).append(doc.id)
+    for doc in docs:
+        key = _duplicate_key(doc)
+        if key is not None:
+            doc.duplicate_document_ids = [other_id for other_id in groups[key] if other_id != doc.id]
+    return docs
 
 
 def list_source_documents(db_path: Path) -> list[SourceDocumentResponse]:
@@ -297,23 +359,16 @@ def list_source_documents(db_path: Path) -> list[SourceDocumentResponse]:
             ORDER BY sd.created_at ASC, COALESCE(sd.page_number, 0) ASC
             """
         ).fetchall()
-        return [_row_to_source_document(conn, row) for row in rows]
+        docs = [_row_to_source_document(conn, row) for row in rows]
+        return _populate_duplicates(docs)
 
 
 def get_source_document(db_path: Path, doc_id: str) -> SourceDocumentResponse | None:
-    with get_connection(db_path) as conn:
-        row = conn.execute(
-            """
-            SELECT sd.*, u.filename, u.mime_type
-            FROM source_documents sd
-            JOIN uploads u ON u.id = sd.upload_id
-            WHERE sd.id = ?
-            """,
-            (doc_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        return _row_to_source_document(conn, row)
+    docs = list_source_documents(db_path)
+    for doc in docs:
+        if doc.id == doc_id:
+            return doc
+    return None
 
 
 def get_source_document_file(db_path: Path, doc_id: str) -> tuple[Path, str, str] | None:

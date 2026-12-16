@@ -12,7 +12,7 @@ from pypdf import PdfReader, PdfWriter
 from app import db
 from app.config import Settings
 from app.extraction import ExtractionProvider, ExtractionWorker, GeminiExtractionProvider
-from app.models import SourceDocumentResponse, UploadBatchResponse
+from app.models import SourceDocumentResponse, SourceDocumentUpdate, UploadBatchResponse
 
 ALLOWED_MIME_TYPES = {
     "application/pdf": ".pdf",
@@ -149,6 +149,13 @@ def create_app(
         if doc is None:
             raise HTTPException(status_code=404, detail="Source Document not found.")
         return doc
+
+    @app.patch("/api/documents/{doc_id}", response_model=SourceDocumentResponse)
+    def update_document(doc_id: str, payload: SourceDocumentUpdate) -> SourceDocumentResponse:
+        updated = db.update_source_document(cfg.db_path, doc_id, payload)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Source Document not found.")
+        return updated
 
     @app.get("/api/documents/{doc_id}/file")
     def get_document_file(doc_id: str) -> FileResponse:

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { listDocuments, retryDocument, submitUploads } from './api';
-import type { ExtractionStatus, SourceDocument } from './types';
+import { listDocuments, retryDocument, submitUploads, updateDocument } from './api';
+import { DocumentReviewPanel } from './components/DocumentReviewPanel';
+import type { AuditStatus, ExtractionStatus, SourceDocument, SourceDocumentUpdate } from './types';
 
 const STATUS_BADGE: Record<ExtractionStatus, string> = {
   queued: 'bg-slate-200 text-slate-700',
@@ -10,6 +11,12 @@ const STATUS_BADGE: Record<ExtractionStatus, string> = {
   unsupported: 'bg-amber-100 text-amber-800',
 };
 
+const AUDIT_BADGE: Record<AuditStatus, string> = {
+  passed: 'bg-emerald-100 text-emerald-800',
+  warning: 'bg-amber-100 text-amber-800',
+  mismatch: 'bg-rose-100 text-rose-800',
+};
+
 export default function App() {
   const [documents, setDocuments] = useState<SourceDocument[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -17,6 +24,7 @@ export default function App() {
   const [splitPdf, setSplitPdf] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [reviewingDocId, setReviewingDocId] = useState<string | null>(null);
 
   const refreshDocuments = useCallback(async () => {
     try {
@@ -81,6 +89,18 @@ export default function App() {
       setError(err instanceof Error ? err.message : 'Retry failed');
     }
   }
+
+  async function handleSaveReview(docId: string, payload: SourceDocumentUpdate) {
+    setError(null);
+    try {
+      const updated = await updateDocument(docId, payload);
+      setDocuments((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save changes');
+    }
+  }
+
+  const reviewingDoc = documents.find((d) => d.id === reviewingDocId) ?? null;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -179,11 +199,32 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {(doc.duplicate_document_ids?.length ?? 0) > 0 && (
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+                        Potential duplicate
+                      </span>
+                    )}
+                    {doc.audit_status && (
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${AUDIT_BADGE[doc.audit_status]}`}
+                      >
+                        {doc.audit_status}
+                      </span>
+                    )}
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS_BADGE[doc.extraction_status]}`}
                     >
                       {doc.extraction_status}
                     </span>
+                    {doc.extraction_status === 'ready' && (
+                      <button
+                        type="button"
+                        onClick={() => setReviewingDocId(doc.id)}
+                        className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        Review
+                      </button>
+                    )}
                     {doc.extraction_status === 'failed' && (
                       <button
                         type="button"
@@ -199,6 +240,15 @@ export default function App() {
             </ul>
           )}
         </section>
+
+        {reviewingDoc && (
+          <DocumentReviewPanel
+            key={reviewingDoc.id}
+            doc={reviewingDoc}
+            onSave={handleSaveReview}
+            onClose={() => setReviewingDocId(null)}
+          />
+        )}
       </main>
     </div>
   );

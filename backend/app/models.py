@@ -16,6 +16,19 @@ class ExtractionStatus(StrEnum):
     UNSUPPORTED = "unsupported"
 
 
+class AuditStatus(StrEnum):
+    PASSED = "passed"
+    WARNING = "warning"
+    MISMATCH = "mismatch"
+
+
+class AuditDetails(BaseModel):
+    mismatched_line_indices: list[int] = Field(default_factory=list)
+    subtotal_mismatch: bool = False
+    grand_total_mismatch: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
 class DocumentHeader(BaseModel):
     vendor_name: str | None = None
     vendor_tax_id: str | None = None
@@ -61,6 +74,12 @@ class UploadResponse(BaseModel):
     created_at: str
 
 
+class SourceDocumentUpdate(BaseModel):
+    document_type: DocumentType
+    header: DocumentHeader
+    line_items: list[LineItemInput] = Field(default_factory=list)
+
+
 class SourceDocumentResponse(BaseModel):
     id: str
     upload_id: str
@@ -72,6 +91,9 @@ class SourceDocumentResponse(BaseModel):
     document_type: DocumentType | None = None
     header: DocumentHeader | None = None
     line_items: list[LineItem] = Field(default_factory=list)
+    audit_status: AuditStatus | None = None
+    audit_details: AuditDetails | None = None
+    duplicate_document_ids: list[str] = Field(default_factory=list)
     created_at: str
     updated_at: str
 

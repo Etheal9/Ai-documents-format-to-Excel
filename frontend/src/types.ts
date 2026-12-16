@@ -1,5 +1,13 @@
 export type DocumentType = 'invoice' | 'receipt' | 'purchase_order';
 export type ExtractionStatus = 'queued' | 'processing' | 'ready' | 'failed' | 'unsupported';
+export type AuditStatus = 'passed' | 'warning' | 'mismatch';
+
+export interface AuditDetails {
+  mismatched_line_indices: number[];
+  subtotal_mismatch: boolean;
+  grand_total_mismatch: boolean;
+  notes: string[];
+}
 
 export interface DocumentHeader {
   vendor_name?: string | null;
@@ -39,8 +47,17 @@ export interface SourceDocument {
   document_type: DocumentType | null;
   header: DocumentHeader | null;
   line_items: LineItem[];
+  audit_status?: AuditStatus | null;
+  audit_details?: AuditDetails | null;
+  duplicate_document_ids?: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface SourceDocumentUpdate {
+  document_type: DocumentType;
+  header: DocumentHeader;
+  line_items: Array<Omit<LineItem, 'id' | 'position'>>;
 }
 
 export interface UploadBatchResponse {
