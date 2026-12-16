@@ -1,7 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
-import { listDocuments, retryDocument, submitUploads, updateDocument } from './api';
+import {
+  approveAllPassed,
+  exportWorkbook,
+  listDocuments,
+  listMappingProfiles,
+  retryDocument,
+  setReviewStatus,
+  submitUploads,
+  updateDocument,
+} from './api';
 import { DocumentReviewPanel } from './components/DocumentReviewPanel';
-import type { AuditStatus, ExtractionStatus, SourceDocument, SourceDocumentUpdate } from './types';
+import type {
+  AuditStatus,
+  ExtractionStatus,
+  MappingProfile,
+  ReviewStatus,
+  SourceDocument,
+  SourceDocumentUpdate,
+} from './types';
 
 const STATUS_BADGE: Record<ExtractionStatus, string> = {
   queued: 'bg-slate-200 text-slate-700',
@@ -25,6 +41,8 @@ export default function App() {
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [reviewingDocId, setReviewingDocId] = useState<string | null>(null);
+  const [profiles, setProfiles] = useState<MappingProfile[]>([]);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('');
 
   const refreshDocuments = useCallback(async () => {
     try {
@@ -35,9 +53,20 @@ export default function App() {
     }
   }, []);
 
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const data = await listMappingProfiles();
+      setProfiles(data);
+      setSelectedProfileId((prev) => prev || data[0]?.id || '');
+    } catch {
+      // Keep UI usable if profiles endpoint is absent in minimal mocks
+    }
+  }, []);
+
   useEffect(() => {
     void refreshDocuments();
-  }, [refreshDocuments]);
+    void refreshProfiles();
+  }, [refreshDocuments, refreshProfiles]);
 
   const hasPendingExtraction = documents.some(
     (d) => d.extraction_status === 'queued' || d.extraction_status === 'processing'
@@ -100,6 +129,45 @@ export default function App() {
     }
   }
 
+  async function handleReviewStatusChange(docId: string, status: ReviewStatus) {
+    setError(null);
+    try {
+      const updated = await setReviewStatus(docId, status);
+      setDocuments((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update Review Status');
+    }
+  }
+
+  async function handleApproveAllPassed() {
+    setError(null);
+    try {
+      await approveAllPassed();
+      await refreshDocuments();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to approve passed documents');
+    }
+  }
+
+  async function handleExport() {
+    if (!selectedProfileId) return;
+    setError(null);
+    try {
+      const blob = await exportWorkbook(selectedProfileId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'exported-workbook.xlsx';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed');
+    }
+  }
+
+  const approvedCount = documents.filter((d) => d.review_status === 'approved').length;
   const reviewingDoc = documents.find((d) => d.id === reviewingDocId) ?? null;
 
   return (
@@ -164,10 +232,45 @@ export default function App() {
         </section>
 
         <section className="rounded-xl border border-slate-200 bg-white">
-          <div className="border-b border-slate-200 px-5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-600">
               Source Documents ({documents.length})
             </h2>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleApproveAllPassed()}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                Approve all passed
+              </button>
+
+              {profiles.length > 0 && (
+                <>
+                  <select
+                    aria-label="Mapping Profile"
+                    value={selectedProfileId}
+                    onChange={(e) => setSelectedProfileId(e.target.value)}
+                    className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800"
+                  >
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={approvedCount === 0 || !selectedProfileId}
+                    onClick={() => void handleExport()}
+                    className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-40"
+                  >
+                    Export Workbook ({approvedCount})
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {documents.length === 0 ? (
@@ -217,13 +320,27 @@ export default function App() {
                       {doc.extraction_status}
                     </span>
                     {doc.extraction_status === 'ready' && (
-                      <button
-                        type="button"
-                        onClick={() => setReviewingDocId(doc.id)}
-                        className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        Review
-                      </button>
+                      <>
+                        <select
+                          aria-label="Review Status"
+                          value={doc.review_status ?? 'pending'}
+                          onChange={(e) =>
+                            void handleReviewStatusChange(doc.id, e.target.value as ReviewStatus)
+                          }
+                          className="rounded-md border border-slate-300 px-2 py-1 text-xs text-slate-700"
+                        >
+                          <option value="pending">pending</option>
+                          <option value="approved">approved</option>
+                          <option value="excluded">excluded</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setReviewingDocId(doc.id)}
+                          className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          Review
+                        </button>
+                      </>
                     )}
                     {doc.extraction_status === 'failed' && (
                       <button

@@ -1,4 +1,5 @@
 from enum import StrEnum
+from typing import Literal
 from pydantic import BaseModel, Field
 
 
@@ -20,6 +21,17 @@ class AuditStatus(StrEnum):
     PASSED = "passed"
     WARNING = "warning"
     MISMATCH = "mismatch"
+
+
+class ReviewStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    EXCLUDED = "excluded"
+
+
+class RowGranularity(StrEnum):
+    DOCUMENT = "document"
+    LINE_ITEM = "line_item"
 
 
 class AuditDetails(BaseModel):
@@ -93,9 +105,46 @@ class SourceDocumentResponse(BaseModel):
     line_items: list[LineItem] = Field(default_factory=list)
     audit_status: AuditStatus | None = None
     audit_details: AuditDetails | None = None
+    review_status: ReviewStatus = ReviewStatus.PENDING
     duplicate_document_ids: list[str] = Field(default_factory=list)
     created_at: str
     updated_at: str
+
+
+class ReviewStatusUpdate(BaseModel):
+    review_status: ReviewStatus
+
+
+class ApprovePassedResponse(BaseModel):
+    approved_count: int
+
+
+class ColumnMapping(BaseModel):
+    header_name: str
+    source_kind: Literal["header", "line_item", "static"]
+    source_field: str | None = None
+    static_value: str | None = None
+
+
+class SheetMapping(BaseModel):
+    name: str
+    row_granularity: RowGranularity
+    header_row: int = 1
+    columns: list[ColumnMapping]
+
+
+class MappingProfileResponse(BaseModel):
+    id: str
+    name: str
+    is_builtin: bool = False
+    template_filename: str | None = None
+    sheets: list[SheetMapping]
+    created_at: str
+    updated_at: str
+
+
+class ExportRequest(BaseModel):
+    mapping_profile_id: str
 
 
 class UploadBatchResponse(BaseModel):

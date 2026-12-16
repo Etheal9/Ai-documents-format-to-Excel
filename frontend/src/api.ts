@@ -1,4 +1,10 @@
-import type { SourceDocument, SourceDocumentUpdate, UploadBatchResponse } from './types';
+import type {
+  MappingProfile,
+  ReviewStatus,
+  SourceDocument,
+  SourceDocumentUpdate,
+  UploadBatchResponse,
+} from './types';
 
 async function handleJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -35,4 +41,36 @@ export async function updateDocument(docId: string, payload: SourceDocumentUpdat
     body: JSON.stringify(payload),
   });
   return handleJson<SourceDocument>(res);
+}
+
+export async function setReviewStatus(docId: string, reviewStatus: ReviewStatus): Promise<SourceDocument> {
+  const res = await fetch(`/api/documents/${docId}/review`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ review_status: reviewStatus }),
+  });
+  return handleJson<SourceDocument>(res);
+}
+
+export async function approveAllPassed(): Promise<{ approved_count: number }> {
+  const res = await fetch('/api/documents/approve-passed', { method: 'POST' });
+  return handleJson<{ approved_count: number }>(res);
+}
+
+export async function listMappingProfiles(): Promise<MappingProfile[]> {
+  const res = await fetch('/api/mapping-profiles');
+  return handleJson<MappingProfile[]>(res);
+}
+
+export async function exportWorkbook(mappingProfileId: string): Promise<Blob> {
+  const res = await fetch('/api/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mapping_profile_id: mappingProfileId }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `Export failed with status ${res.status}`);
+  }
+  return res.blob();
 }

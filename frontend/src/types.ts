@@ -1,6 +1,8 @@
 export type DocumentType = 'invoice' | 'receipt' | 'purchase_order';
 export type ExtractionStatus = 'queued' | 'processing' | 'ready' | 'failed' | 'unsupported';
 export type AuditStatus = 'passed' | 'warning' | 'mismatch';
+export type ReviewStatus = 'pending' | 'approved' | 'excluded';
+export type RowGranularity = 'document' | 'line_item';
 
 export interface AuditDetails {
   mismatched_line_indices: number[];
@@ -49,7 +51,32 @@ export interface SourceDocument {
   line_items: LineItem[];
   audit_status?: AuditStatus | null;
   audit_details?: AuditDetails | null;
+  review_status?: ReviewStatus;
   duplicate_document_ids?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ColumnMapping {
+  header_name: string;
+  source_kind: 'header' | 'line_item' | 'static';
+  source_field?: string | null;
+  static_value?: string | null;
+}
+
+export interface SheetMapping {
+  name: string;
+  row_granularity: RowGranularity;
+  header_row: number;
+  columns: ColumnMapping[];
+}
+
+export interface MappingProfile {
+  id: string;
+  name: string;
+  is_builtin: boolean;
+  template_filename: string | null;
+  sheets: SheetMapping[];
   created_at: string;
   updated_at: string;
 }

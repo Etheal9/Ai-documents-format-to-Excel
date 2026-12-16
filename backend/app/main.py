@@ -6,13 +6,22 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pypdf import PdfReader, PdfWriter
 
 from app import db
 from app.config import Settings
+from app.excel import generate_exported_workbook
 from app.extraction import ExtractionProvider, ExtractionWorker, GeminiExtractionProvider
-from app.models import SourceDocumentResponse, SourceDocumentUpdate, UploadBatchResponse
+from app.models import (
+    ApprovePassedResponse,
+    ExportRequest,
+    MappingProfileResponse,
+    ReviewStatusUpdate,
+    SourceDocumentResponse,
+    SourceDocumentUpdate,
+    UploadBatchResponse,
+)
 
 ALLOWED_MIME_TYPES = {
     "application/pdf": ".pdf",
@@ -177,6 +186,39 @@ def create_app(
             raise HTTPException(status_code=409, detail="Only failed Source Documents can be retried.")
         worker.notify()
         return retried
+
+    @app.patch("/api/documents/{doc_id}/review", response_model=SourceDocumentResponse)
+    def update_review_status(doc_id: str, payload: ReviewStatusUpdate) -> SourceDocumentResponse:
+        updated = db.set_review_status(cfg.db_path, doc_id, payload.review_status)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Source Document not found.")
+        return updated
+
+    @app.post("/api/documents/approve-passed", response_model=ApprovePassedResponse)
+    def approve_passed() -> ApprovePassedResponse:
+        return ApprovePassedResponse(approved_count=db.approve_all_passed(cfg.db_path))
+
+    @app.get("/api/mapping-profiles", response_model=list[MappingProfileResponse])
+    def list_profiles() -> list[MappingProfileResponse]:
+        return db.list_mapping_profiles(cfg.db_path)
+
+    @app.post("/api/export")
+    def export_workbook(payload: ExportRequest) -> Response:
+        profile = db.get_mapping_profile(cfg.db_path, payload.mapping_profile_id)
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Mapping Profile not found.")
+        approved_docs = db.list_approved_documents(cfg.db_path)
+        if not approved_docs:
+            raise HTTPException(
+                status_code=400,
+                detail="No approved Source Documents available for export.",
+            )
+        content = generate_exported_workbook(profile, approved_docs)
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="exported-workbook.xlsx"'},
+        )
 
     return app
 

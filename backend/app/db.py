@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.audit import run_math_audit
+from app.excel import BUILTIN_PROFILES_DATA
 from app.models import (
     AuditDetails,
     AuditStatus,
@@ -14,6 +15,9 @@ from app.models import (
     ExtractionStatus,
     LineItem,
     LineItemInput,
+    MappingProfileResponse,
+    ReviewStatus,
+    SheetMapping,
     SourceDocumentResponse,
     SourceDocumentUpdate,
     UploadResponse,
@@ -58,6 +62,18 @@ def init_db(db_path: Path) -> None:
                 header_json TEXT,
                 audit_status TEXT,
                 audit_details_json TEXT,
+                review_status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS mapping_profiles (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                template_filename TEXT,
+                template_path TEXT,
+                sheets_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -81,6 +97,17 @@ def init_db(db_path: Path) -> None:
             "UPDATE source_documents SET extraction_status = ?, updated_at = ? WHERE extraction_status = ?",
             (ExtractionStatus.QUEUED.value, _utc_now(), ExtractionStatus.PROCESSING.value),
         )
+        now = _utc_now()
+        for profile in BUILTIN_PROFILES_DATA:
+            sheets_json = json.dumps([s.model_dump() for s in profile["sheets"]])
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO mapping_profiles (
+                    id, name, is_builtin, sheets_json, created_at, updated_at
+                ) VALUES (?, ?, 1, ?, ?, ?)
+                """,
+                (profile["id"], profile["name"], sheets_json, now, now),
+            )
         conn.commit()
 
 
@@ -321,6 +348,7 @@ def _row_to_source_document(conn: sqlite3.Connection, row: sqlite3.Row) -> Sourc
         line_items=line_items,
         audit_status=audit_status,
         audit_details=audit_details,
+        review_status=ReviewStatus(row["review_status"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -369,6 +397,71 @@ def get_source_document(db_path: Path, doc_id: str) -> SourceDocumentResponse | 
         if doc.id == doc_id:
             return doc
     return None
+
+
+def set_review_status(
+    db_path: Path, doc_id: str, review_status: ReviewStatus
+) -> SourceDocumentResponse | None:
+    with get_connection(db_path) as conn:
+        updated = conn.execute(
+            "UPDATE source_documents SET review_status = ?, updated_at = ? WHERE id = ?",
+            (review_status.value, _utc_now(), doc_id),
+        )
+        conn.commit()
+        if updated.rowcount == 0:
+            return None
+    return get_source_document(db_path, doc_id)
+
+
+def approve_all_passed(db_path: Path) -> int:
+    with get_connection(db_path) as conn:
+        updated = conn.execute(
+            """
+            UPDATE source_documents
+            SET review_status = ?, updated_at = ?
+            WHERE extraction_status = ? AND audit_status = ? AND review_status = ?
+            """,
+            (
+                ReviewStatus.APPROVED.value,
+                _utc_now(),
+                ExtractionStatus.READY.value,
+                AuditStatus.PASSED.value,
+                ReviewStatus.PENDING.value,
+            ),
+        )
+        conn.commit()
+        return int(updated.rowcount)
+
+
+def list_approved_documents(db_path: Path) -> list[SourceDocumentResponse]:
+    return [d for d in list_source_documents(db_path) if d.review_status == ReviewStatus.APPROVED]
+
+
+def _row_to_mapping_profile(row: sqlite3.Row) -> MappingProfileResponse:
+    sheets = [SheetMapping.model_validate(s) for s in json.loads(row["sheets_json"])]
+    return MappingProfileResponse(
+        id=row["id"],
+        name=row["name"],
+        is_builtin=bool(row["is_builtin"]),
+        template_filename=row["template_filename"],
+        sheets=sheets,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def list_mapping_profiles(db_path: Path) -> list[MappingProfileResponse]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM mapping_profiles ORDER BY is_builtin DESC, created_at ASC"
+        ).fetchall()
+        return [_row_to_mapping_profile(r) for r in rows]
+
+
+def get_mapping_profile(db_path: Path, profile_id: str) -> MappingProfileResponse | None:
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM mapping_profiles WHERE id = ?", (profile_id,)).fetchone()
+        return _row_to_mapping_profile(row) if row is not None else None
 
 
 def get_source_document_file(db_path: Path, doc_id: str) -> tuple[Path, str, str] | None:
