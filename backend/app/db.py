@@ -1,0 +1,323 @@
+import json
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.models import (
+    DocumentHeader,
+    DocumentType,
+    ExtractedDocumentPayload,
+    ExtractionStatus,
+    LineItem,
+    SourceDocumentResponse,
+    UploadResponse,
+)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def get_connection(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    return conn
+
+
+def init_db(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with get_connection(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS uploads (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                split_pdf INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS source_documents (
+                id TEXT PRIMARY KEY,
+                upload_id TEXT NOT NULL REFERENCES uploads(id) ON DELETE CASCADE,
+                file_path TEXT NOT NULL,
+                page_number INTEGER,
+                extraction_status TEXT NOT NULL,
+                error_message TEXT,
+                document_type TEXT,
+                header_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS line_items (
+                id TEXT PRIMARY KEY,
+                source_document_id TEXT NOT NULL REFERENCES source_documents(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                sku TEXT,
+                description TEXT NOT NULL,
+                quantity REAL,
+                unit TEXT,
+                unit_price REAL,
+                tax_amount REAL,
+                line_total REAL
+            );
+            """
+        )
+        # Re-queue any jobs left mid-flight from a prior crash/restart
+        conn.execute(
+            "UPDATE source_documents SET extraction_status = ?, updated_at = ? WHERE extraction_status = ?",
+            (ExtractionStatus.QUEUED.value, _utc_now(), ExtractionStatus.PROCESSING.value),
+        )
+        conn.commit()
+
+
+def create_upload(
+    db_path: Path,
+    filename: str,
+    mime_type: str,
+    storage_path: Path,
+    content_hash: str,
+    split_pdf: bool = False,
+) -> UploadResponse:
+    upload_id = str(uuid.uuid4())
+    now = _utc_now()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO uploads (id, filename, mime_type, storage_path, content_hash, split_pdf, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (upload_id, filename, mime_type, str(storage_path), content_hash, int(split_pdf), now),
+        )
+        conn.commit()
+    return UploadResponse(
+        id=upload_id,
+        filename=filename,
+        mime_type=mime_type,
+        content_hash=content_hash,
+        split_pdf=split_pdf,
+        created_at=now,
+    )
+
+
+def create_source_document(
+    db_path: Path,
+    upload_id: str,
+    file_path: Path,
+    page_number: int | None = None,
+) -> SourceDocumentResponse:
+    doc_id = str(uuid.uuid4())
+    now = _utc_now()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO source_documents (
+                id, upload_id, file_path, page_number, extraction_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (doc_id, upload_id, str(file_path), page_number, ExtractionStatus.QUEUED.value, now, now),
+        )
+        conn.commit()
+    doc = get_source_document(db_path, doc_id)
+    assert doc is not None
+    return doc
+
+
+def claim_next_queued_document(db_path: Path) -> tuple[str, Path, str] | None:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT sd.id, sd.file_path, u.mime_type
+            FROM source_documents sd
+            JOIN uploads u ON u.id = sd.upload_id
+            WHERE sd.extraction_status = ?
+            ORDER BY sd.created_at ASC
+            LIMIT 1
+            """,
+            (ExtractionStatus.QUEUED.value,),
+        ).fetchone()
+        if row is None:
+            return None
+        updated = conn.execute(
+            """
+            UPDATE source_documents
+            SET extraction_status = ?, updated_at = ?
+            WHERE id = ? AND extraction_status = ?
+            """,
+            (ExtractionStatus.PROCESSING.value, _utc_now(), row["id"], ExtractionStatus.QUEUED.value),
+        )
+        conn.commit()
+        if updated.rowcount == 0:
+            return None
+        return row["id"], Path(row["file_path"]), row["mime_type"]
+
+
+def save_extraction_success(db_path: Path, doc_id: str, payload: ExtractedDocumentPayload) -> None:
+    now = _utc_now()
+    with get_connection(db_path) as conn:
+        exists = conn.execute("SELECT 1 FROM source_documents WHERE id = ?", (doc_id,)).fetchone()
+        if exists is None:
+            return
+        conn.execute(
+            """
+            UPDATE source_documents
+            SET extraction_status = ?, error_message = NULL, document_type = ?, header_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                ExtractionStatus.READY.value,
+                payload.document_type.value,
+                payload.header.model_dump_json(),
+                now,
+                doc_id,
+            ),
+        )
+        conn.execute("DELETE FROM line_items WHERE source_document_id = ?", (doc_id,))
+        for idx, item in enumerate(payload.line_items):
+            conn.execute(
+                """
+                INSERT INTO line_items (
+                    id, source_document_id, position, sku, description, quantity, unit, unit_price, tax_amount, line_total
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    doc_id,
+                    idx,
+                    item.sku,
+                    item.description,
+                    item.quantity,
+                    item.unit,
+                    item.unit_price,
+                    item.tax_amount,
+                    item.line_total,
+                ),
+            )
+        conn.commit()
+
+
+def mark_extraction_terminal(
+    db_path: Path,
+    doc_id: str,
+    status: ExtractionStatus,
+    error_message: str | None = None,
+) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE source_documents
+            SET extraction_status = ?, error_message = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (status.value, error_message, _utc_now(), doc_id),
+        )
+        conn.commit()
+
+
+def requeue_document(db_path: Path, doc_id: str) -> SourceDocumentResponse | None:
+    with get_connection(db_path) as conn:
+        updated = conn.execute(
+            """
+            UPDATE source_documents
+            SET extraction_status = ?, error_message = NULL, updated_at = ?
+            WHERE id = ? AND extraction_status = ?
+            """,
+            (ExtractionStatus.QUEUED.value, _utc_now(), doc_id, ExtractionStatus.FAILED.value),
+        )
+        conn.commit()
+        if updated.rowcount == 0:
+            return None
+    return get_source_document(db_path, doc_id)
+
+
+def _row_to_source_document(conn: sqlite3.Connection, row: sqlite3.Row) -> SourceDocumentResponse:
+    item_rows = conn.execute(
+        """
+        SELECT id, position, sku, description, quantity, unit, unit_price, tax_amount, line_total
+        FROM line_items
+        WHERE source_document_id = ?
+        ORDER BY position ASC
+        """,
+        (row["id"],),
+    ).fetchall()
+    line_items = [
+        LineItem(
+            id=r["id"],
+            position=r["position"],
+            sku=r["sku"],
+            description=r["description"],
+            quantity=r["quantity"],
+            unit=r["unit"],
+            unit_price=r["unit_price"],
+            tax_amount=r["tax_amount"],
+            line_total=r["line_total"],
+        )
+        for r in item_rows
+    ]
+    header = DocumentHeader.model_validate(json.loads(row["header_json"])) if row["header_json"] else None
+    doc_type = DocumentType(row["document_type"]) if row["document_type"] else None
+    return SourceDocumentResponse(
+        id=row["id"],
+        upload_id=row["upload_id"],
+        filename=row["filename"],
+        mime_type=row["mime_type"],
+        page_number=row["page_number"],
+        extraction_status=ExtractionStatus(row["extraction_status"]),
+        error_message=row["error_message"],
+        document_type=doc_type,
+        header=header,
+        line_items=line_items,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def list_source_documents(db_path: Path) -> list[SourceDocumentResponse]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT sd.*, u.filename, u.mime_type
+            FROM source_documents sd
+            JOIN uploads u ON u.id = sd.upload_id
+            ORDER BY sd.created_at ASC, COALESCE(sd.page_number, 0) ASC
+            """
+        ).fetchall()
+        return [_row_to_source_document(conn, row) for row in rows]
+
+
+def get_source_document(db_path: Path, doc_id: str) -> SourceDocumentResponse | None:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT sd.*, u.filename, u.mime_type
+            FROM source_documents sd
+            JOIN uploads u ON u.id = sd.upload_id
+            WHERE sd.id = ?
+            """,
+            (doc_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return _row_to_source_document(conn, row)
+
+
+def get_source_document_file(db_path: Path, doc_id: str) -> tuple[Path, str, str] | None:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT sd.file_path, u.mime_type, u.filename
+            FROM source_documents sd
+            JOIN uploads u ON u.id = sd.upload_id
+            WHERE sd.id = ?
+            """,
+            (doc_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return Path(row["file_path"]), row["mime_type"], row["filename"]
