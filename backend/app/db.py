@@ -77,6 +77,15 @@ def init_db(db_path: Path) -> None:
         conn.commit()
 
 
+def find_upload_by_hash(db_path: Path, content_hash: str) -> str | None:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT filename FROM uploads WHERE content_hash = ? LIMIT 1",
+            (content_hash,),
+        ).fetchone()
+        return str(row["filename"]) if row is not None else None
+
+
 def create_upload(
     db_path: Path,
     filename: str,

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from pypdf import PdfReader, PdfWriter
 
 from app import db
 from app.config import Settings
@@ -80,30 +82,62 @@ def create_app(
     ) -> UploadBatchResponse:
         uploads = []
         source_documents = []
+        warnings: list[str] = []
         for upload in files:
             mime_type = _resolve_mime_type(upload)
             content = await upload.read()
+            filename = upload.filename or f"upload{ALLOWED_MIME_TYPES[mime_type]}"
             if not content:
-                raise HTTPException(status_code=400, detail=f"Upload '{upload.filename}' is empty.")
+                raise HTTPException(status_code=400, detail=f"Upload '{filename}' is empty.")
+
             content_hash = hashlib.sha256(content).hexdigest()
+            existing_name = db.find_upload_by_hash(cfg.db_path, content_hash)
+            if existing_name is not None:
+                warnings.append(
+                    f'Skipped duplicate Upload "{filename}" (identical file already uploaded as "{existing_name}").'
+                )
+                continue
+
             ext = ALLOWED_MIME_TYPES[mime_type]
             stored_path = cfg.uploads_dir / f"{uuid.uuid4()}{ext}"
             stored_path.write_bytes(content)
 
             upload_rec = db.create_upload(
                 cfg.db_path,
-                filename=upload.filename or f"upload{ext}",
+                filename=filename,
                 mime_type=mime_type,
                 storage_path=stored_path,
                 content_hash=content_hash,
                 split_pdf=split_pdf,
             )
             uploads.append(upload_rec)
-            source_doc = db.create_source_document(cfg.db_path, upload_id=upload_rec.id, file_path=stored_path)
-            source_documents.append(source_doc)
 
-        worker.notify()
-        return UploadBatchResponse(uploads=uploads, source_documents=source_documents)
+            if split_pdf and mime_type == "application/pdf":
+                reader = PdfReader(io.BytesIO(content))
+                if len(reader.pages) == 0:
+                    raise HTTPException(status_code=400, detail=f"PDF '{filename}' contains no pages.")
+                for page_idx, page in enumerate(reader.pages, start=1):
+                    writer = PdfWriter()
+                    writer.add_page(page)
+                    page_path = cfg.uploads_dir / f"{upload_rec.id}_page_{page_idx}.pdf"
+                    with page_path.open("wb") as handle:
+                        writer.write(handle)
+                    source_documents.append(
+                        db.create_source_document(
+                            cfg.db_path,
+                            upload_id=upload_rec.id,
+                            file_path=page_path,
+                            page_number=page_idx,
+                        )
+                    )
+            else:
+                source_documents.append(
+                    db.create_source_document(cfg.db_path, upload_id=upload_rec.id, file_path=stored_path)
+                )
+
+        if source_documents:
+            worker.notify()
+        return UploadBatchResponse(uploads=uploads, source_documents=source_documents, warnings=warnings)
 
     @app.get("/api/documents", response_model=list[SourceDocumentResponse])
     def list_documents() -> list[SourceDocumentResponse]:

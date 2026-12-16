@@ -13,6 +13,9 @@ const STATUS_BADGE: Record<ExtractionStatus, string> = {
 export default function App() {
   const [documents, setDocuments] = useState<SourceDocument[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [splitPdf, setSplitPdf] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
 
   const refreshDocuments = useCallback(async () => {
@@ -40,20 +43,33 @@ export default function App() {
     return () => clearInterval(timer);
   }, [hasPendingExtraction, refreshDocuments]);
 
-  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const selected = Array.from(event.target.files ?? []);
+  async function processSelectedFiles(selected: File[]) {
     if (selected.length === 0) return;
     setError(null);
+    setWarnings([]);
     setIsUploading(true);
     try {
-      await submitUploads(selected, false);
+      const res = await submitUploads(selected, splitPdf);
+      setWarnings(res.warnings);
       await refreshDocuments();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
       setIsUploading(false);
-      event.target.value = '';
     }
+  }
+
+  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const selected = Array.from(event.target.files ?? []);
+    await processSelectedFiles(selected);
+    event.target.value = '';
+  }
+
+  async function handleDrop(event: React.DragEvent<HTMLElement>) {
+    event.preventDefault();
+    setIsDragging(false);
+    const dropped = Array.from(event.dataTransfer.files ?? []);
+    await processSelectedFiles(dropped);
   }
 
   async function handleRetry(docId: string) {
@@ -76,18 +92,50 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-6xl space-y-6 p-6">
-        <section className="rounded-xl border border-dashed border-slate-300 bg-white p-6">
-          <label className="block cursor-pointer text-sm font-medium text-slate-700">
-            <span>Upload files (PDF, JPG, PNG, WebP)</span>
-            <input
-              aria-label="Upload files"
-              type="file"
-              accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
-              onChange={handleFileChange}
-              disabled={isUploading}
-              className="mt-2 block w-full text-sm text-slate-600 file:mr-4 file:rounded-md file:border-0 file:bg-slate-900 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-slate-700"
-            />
-          </label>
+        <section
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={(e) => void handleDrop(e)}
+          className={`rounded-xl border border-dashed bg-white p-6 transition-colors ${
+            isDragging ? 'border-slate-900 bg-slate-100' : 'border-slate-300'
+          }`}
+        >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <label className="block cursor-pointer text-sm font-medium text-slate-700">
+              <span>Upload files (PDF, JPG, PNG, WebP)</span>
+              <input
+                aria-label="Upload files"
+                type="file"
+                multiple
+                accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                onChange={(e) => void handleFileChange(e)}
+                disabled={isUploading}
+                className="mt-2 block w-full text-sm text-slate-600 file:mr-4 file:rounded-md file:border-0 file:bg-slate-900 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-slate-700"
+              />
+            </label>
+
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={splitPdf}
+                onChange={(e) => setSplitPdf(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300"
+              />
+              <span>Split PDF by Page</span>
+            </label>
+          </div>
+
+          {warnings.length > 0 && (
+            <div role="status" className="mt-3 space-y-1 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              {warnings.map((w, i) => (
+                <div key={i}>{w}</div>
+              ))}
+            </div>
+          )}
+
           {error && (
             <div role="alert" className="mt-3 rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700">
               {error}
@@ -109,7 +157,14 @@ export default function App() {
               {documents.map((doc) => (
                 <li key={doc.id} className="flex items-center justify-between gap-4 px-5 py-3">
                   <div>
-                    <div className="font-medium text-slate-900">{doc.filename}</div>
+                    <div className="flex items-center gap-2 font-medium text-slate-900">
+                      <span>{doc.filename}</span>
+                      {doc.page_number != null && (
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
+                          Page {doc.page_number}
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-3 text-xs text-slate-500">
                       {doc.document_type && <span className="uppercase">{doc.document_type}</span>}
                       {doc.header?.vendor_name && <span>{doc.header.vendor_name}</span>}
