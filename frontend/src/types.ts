@@ -71,6 +71,11 @@ export interface SheetMapping {
   columns: ColumnMapping[];
 }
 
+export interface MappingProfileInput {
+  name: string;
+  sheets: SheetMapping[];
+}
+
 export interface MappingProfile {
   id: string;
   name: string;

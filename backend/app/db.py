@@ -15,6 +15,7 @@ from app.models import (
     ExtractionStatus,
     LineItem,
     LineItemInput,
+    MappingProfileInput,
     MappingProfileResponse,
     ReviewStatus,
     SheetMapping,
@@ -462,6 +463,73 @@ def get_mapping_profile(db_path: Path, profile_id: str) -> MappingProfileRespons
     with get_connection(db_path) as conn:
         row = conn.execute("SELECT * FROM mapping_profiles WHERE id = ?", (profile_id,)).fetchone()
         return _row_to_mapping_profile(row) if row is not None else None
+
+
+def create_mapping_profile(
+    db_path: Path,
+    payload: MappingProfileInput,
+    template_filename: str | None = None,
+    template_path: Path | None = None,
+) -> MappingProfileResponse:
+    profile_id = str(uuid.uuid4())
+    now = _utc_now()
+    sheets_json = json.dumps([s.model_dump() for s in payload.sheets])
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO mapping_profiles (
+                id, name, is_builtin, template_filename, template_path, sheets_json, created_at, updated_at
+            ) VALUES (?, ?, 0, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile_id,
+                payload.name.strip(),
+                template_filename,
+                str(template_path) if template_path is not None else None,
+                sheets_json,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    created = get_mapping_profile(db_path, profile_id)
+    assert created is not None
+    return created
+
+
+def update_mapping_profile(
+    db_path: Path, profile_id: str, payload: MappingProfileInput
+) -> tuple[str, MappingProfileResponse | None]:
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT is_builtin FROM mapping_profiles WHERE id = ?", (profile_id,)).fetchone()
+        if row is None:
+            return "not_found", None
+        if row["is_builtin"]:
+            return "builtin", None
+        sheets_json = json.dumps([s.model_dump() for s in payload.sheets])
+        conn.execute(
+            "UPDATE mapping_profiles SET name = ?, sheets_json = ?, updated_at = ? WHERE id = ?",
+            (payload.name.strip(), sheets_json, _utc_now(), profile_id),
+        )
+        conn.commit()
+    return "ok", get_mapping_profile(db_path, profile_id)
+
+
+def delete_mapping_profile(db_path: Path, profile_id: str) -> str:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT is_builtin, template_path FROM mapping_profiles WHERE id = ?", (profile_id,)
+        ).fetchone()
+        if row is None:
+            return "not_found"
+        if row["is_builtin"]:
+            return "builtin"
+        template_path = Path(row["template_path"]) if row["template_path"] else None
+        conn.execute("DELETE FROM mapping_profiles WHERE id = ?", (profile_id,))
+        conn.commit()
+    if template_path is not None and template_path.exists():
+        template_path.unlink(missing_ok=True)
+    return "ok"
 
 
 def get_source_document_file(db_path: Path, doc_id: str) -> tuple[Path, str, str] | None:

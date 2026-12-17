@@ -1,5 +1,6 @@
 import type {
   MappingProfile,
+  MappingProfileInput,
   ReviewStatus,
   SourceDocument,
   SourceDocumentUpdate,
@@ -60,6 +61,35 @@ export async function approveAllPassed(): Promise<{ approved_count: number }> {
 export async function listMappingProfiles(): Promise<MappingProfile[]> {
   const res = await fetch('/api/mapping-profiles');
   return handleJson<MappingProfile[]>(res);
+}
+
+export async function createMappingProfile(payload: MappingProfileInput): Promise<MappingProfile> {
+  const res = await fetch('/api/mapping-profiles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson<MappingProfile>(res);
+}
+
+export async function updateMappingProfile(
+  profileId: string,
+  payload: MappingProfileInput
+): Promise<MappingProfile> {
+  const res = await fetch(`/api/mapping-profiles/${profileId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson<MappingProfile>(res);
+}
+
+export async function deleteMappingProfile(profileId: string): Promise<void> {
+  const res = await fetch(`/api/mapping-profiles/${profileId}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `Delete failed with status ${res.status}`);
+  }
 }
 
 export async function exportWorkbook(mappingProfileId: string): Promise<Blob> {

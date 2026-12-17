@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   approveAllPassed,
+  createMappingProfile,
+  deleteMappingProfile,
   exportWorkbook,
   listDocuments,
   listMappingProfiles,
@@ -8,12 +10,15 @@ import {
   setReviewStatus,
   submitUploads,
   updateDocument,
+  updateMappingProfile,
 } from './api';
 import { DocumentReviewPanel } from './components/DocumentReviewPanel';
+import { MappingProfileBuilder } from './components/MappingProfileBuilder';
 import type {
   AuditStatus,
   ExtractionStatus,
   MappingProfile,
+  MappingProfileInput,
   ReviewStatus,
   SourceDocument,
   SourceDocumentUpdate,
@@ -43,6 +48,7 @@ export default function App() {
   const [reviewingDocId, setReviewingDocId] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<MappingProfile[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
+  const [builderMode, setBuilderMode] = useState<'closed' | 'create' | 'edit'>('closed');
 
   const refreshDocuments = useCallback(async () => {
     try {
@@ -169,6 +175,33 @@ export default function App() {
 
   const approvedCount = documents.filter((d) => d.review_status === 'approved').length;
   const reviewingDoc = documents.find((d) => d.id === reviewingDocId) ?? null;
+  const selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? null;
+
+  async function handleSaveProfile(payload: MappingProfileInput, existingId?: string) {
+    setError(null);
+    try {
+      const saved = existingId
+        ? await updateMappingProfile(existingId, payload)
+        : await createMappingProfile(payload);
+      await refreshProfiles();
+      setSelectedProfileId(saved.id);
+      setBuilderMode('closed');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save Mapping Profile');
+    }
+  }
+
+  async function handleDeleteProfile(profileId: string) {
+    setError(null);
+    try {
+      await deleteMappingProfile(profileId);
+      setSelectedProfileId('');
+      setBuilderMode('closed');
+      await refreshProfiles();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete Mapping Profile');
+    }
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -260,6 +293,22 @@ export default function App() {
                       </option>
                     ))}
                   </select>
+                  <button
+                    type="button"
+                    onClick={() => setBuilderMode('create')}
+                    className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    New Mapping Profile
+                  </button>
+                  {selectedProfile && !selectedProfile.is_builtin && (
+                    <button
+                      type="button"
+                      onClick={() => setBuilderMode('edit')}
+                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      Edit Profile
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={approvedCount === 0 || !selectedProfileId}
@@ -357,6 +406,17 @@ export default function App() {
             </ul>
           )}
         </section>
+
+        {builderMode !== 'closed' && (
+          <MappingProfileBuilder
+            key={`${builderMode}-${selectedProfile?.id ?? 'new'}`}
+            initialProfile={selectedProfile}
+            isEditingExisting={builderMode === 'edit'}
+            onSave={handleSaveProfile}
+            onDelete={handleDeleteProfile}
+            onClose={() => setBuilderMode('closed')}
+          />
+        )}
 
         {reviewingDoc && (
           <DocumentReviewPanel

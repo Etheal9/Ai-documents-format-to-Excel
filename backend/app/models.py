@@ -133,6 +133,11 @@ class SheetMapping(BaseModel):
     columns: list[ColumnMapping]
 
 
+class MappingProfileInput(BaseModel):
+    name: str = Field(min_length=1)
+    sheets: list[SheetMapping] = Field(min_length=1)
+
+
 class MappingProfileResponse(BaseModel):
     id: str
     name: str

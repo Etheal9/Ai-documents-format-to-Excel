@@ -16,6 +16,7 @@ from app.extraction import ExtractionProvider, ExtractionWorker, GeminiExtractio
 from app.models import (
     ApprovePassedResponse,
     ExportRequest,
+    MappingProfileInput,
     MappingProfileResponse,
     ReviewStatusUpdate,
     SourceDocumentResponse,
@@ -201,6 +202,28 @@ def create_app(
     @app.get("/api/mapping-profiles", response_model=list[MappingProfileResponse])
     def list_profiles() -> list[MappingProfileResponse]:
         return db.list_mapping_profiles(cfg.db_path)
+
+    @app.post("/api/mapping-profiles", status_code=201, response_model=MappingProfileResponse)
+    def create_profile(payload: MappingProfileInput) -> MappingProfileResponse:
+        return db.create_mapping_profile(cfg.db_path, payload)
+
+    @app.put("/api/mapping-profiles/{profile_id}", response_model=MappingProfileResponse)
+    def update_profile(profile_id: str, payload: MappingProfileInput) -> MappingProfileResponse:
+        status, updated = db.update_mapping_profile(cfg.db_path, profile_id, payload)
+        if status == "not_found" or updated is None:
+            raise HTTPException(status_code=404, detail="Mapping Profile not found.")
+        if status == "builtin":
+            raise HTTPException(status_code=400, detail="Built-in Mapping Profiles cannot be modified; clone instead.")
+        return updated
+
+    @app.delete("/api/mapping-profiles/{profile_id}", status_code=204)
+    def delete_profile(profile_id: str) -> Response:
+        status = db.delete_mapping_profile(cfg.db_path, profile_id)
+        if status == "not_found":
+            raise HTTPException(status_code=404, detail="Mapping Profile not found.")
+        if status == "builtin":
+            raise HTTPException(status_code=400, detail="Built-in Mapping Profiles cannot be deleted.")
+        return Response(status_code=204)
 
     @app.post("/api/export")
     def export_workbook(payload: ExportRequest) -> Response:
