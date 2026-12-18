@@ -1,4 +1,5 @@
 from enum import StrEnum
+from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, Field
 
@@ -143,6 +144,7 @@ class MappingProfileResponse(BaseModel):
     name: str
     is_builtin: bool = False
     template_filename: str | None = None
+    template_path: Path | None = None
     sheets: list[SheetMapping]
     created_at: str
     updated_at: str

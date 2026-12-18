@@ -188,6 +188,25 @@ def generate_exported_workbook(
     profile: MappingProfileResponse,
     documents: list[SourceDocumentResponse],
 ) -> bytes:
+    # Template mode: if the profile was ingested from a Spreadsheet Template,
+    # load the stored template workbook and append mapped rows below each
+    # configured header row, preserving title blocks, styling, formulas,
+    # and extra tabs.
+    if profile.template_path is not None and profile.template_path.exists():
+        wb = load_workbook(profile.template_path)
+        # For each sheet in the profile, find matching sheet in template by name
+        for sheet in profile.sheets:
+            if sheet.name not in wb.sheetnames:
+                # Sheet not in template: create it and write fresh
+                ws = wb.create_sheet(title=sheet.name)
+            else:
+                ws = wb[sheet.name]
+            # Write rows starting below the configured header row
+            _write_sheet_rows_template(ws, sheet, documents)
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
     wb = Workbook()
     # Remove default sheet after creating mapped sheets
     default_ws = wb.active
@@ -199,6 +218,27 @@ def generate_exported_workbook(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def _write_sheet_rows_template(ws: Worksheet, sheet: SheetMapping, documents: list[SourceDocumentResponse]) -> None:
+    """Write mapped rows starting immediately below the sheet's header_row in an existing worksheet."""
+    start_row = max(1, sheet.header_row) + 1
+
+    row = start_row
+    for doc in documents:
+        if sheet.row_granularity == RowGranularity.DOCUMENT:
+            row_items: list[LineItem | None] = [None]
+        else:
+            row_items = list(doc.line_items) if doc.line_items else [None]
+
+        for item in row_items:
+            for col_idx, col in enumerate(sheet.columns, start=1):
+                val = _resolve_cell_value(col, doc, item)
+                cell = ws.cell(row=row, column=col_idx, value=val)
+                # Keep plain 2-decimal number formatting without hardcoded '$'
+                if isinstance(val, (int, float)) and col.source_field in _MONETARY_FIELDS:
+                    cell.number_format = "0.00"
+            row += 1
 
 
 # --- Template ingestion --------------------------------------------------
