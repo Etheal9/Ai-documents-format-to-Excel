@@ -1,13 +1,14 @@
 import io
 from typing import Any
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font
 from openpyxl.worksheet.worksheet import Worksheet
 
 from app.models import (
     ColumnMapping,
     LineItem,
+    MappingProfileInput,
     MappingProfileResponse,
     RowGranularity,
     SheetMapping,
@@ -198,3 +199,157 @@ def generate_exported_workbook(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+# --- Template ingestion --------------------------------------------------
+
+# Known field names for auto-mapping (normalized lowercase, no spaces/punct)
+_HEADER_FIELD_MAP: dict[str, str] = {
+    "vendorname": "vendor_name",
+    "vendor_name": "vendor_name",
+    "suppliername": "vendor_name",
+    "supplier_name": "vendor_name",
+    "supplier": "vendor_name",
+    "vendor": "vendor_name",
+    "company": "vendor_name",
+    "payee": "vendor_name",
+    "vendortaxid": "vendor_tax_id",
+    "vendor_taxid": "vendor_tax_id",
+    "taxid": "vendor_tax_id",
+    "taxidnumber": "vendor_tax_id",
+    "vat": "vendor_tax_id",
+    "documentnumber": "document_number",
+    "document_number": "document_number",
+    "invoicenumber": "document_number",
+    "invoicenumber": "document_number",
+    "billno": "document_number",
+    "bill_no": "document_number",
+    "ponumber": "document_number",
+    "po_number": "document_number",
+    "ordernumber": "document_number",
+    "order_number": "document_number",
+    "issuedate": "issue_date",
+    "issue_date": "issue_date",
+    "invoicedate": "issue_date",
+    "txndate": "issue_date",
+    "date": "issue_date",
+    "duedate": "due_date",
+    "due_date": "due_date",
+    "due": "due_date",
+    "currency": "currency",
+    "cur": "currency",
+    "paymentterms": "payment_terms",
+    "payment_terms": "payment_terms",
+    "terms": "payment_terms",
+    "subtotal": "subtotal",
+    "taxtotal": "tax_total",
+    "taxtotal": "tax_total",
+    "tax": "tax_total",
+    "shipping": "shipping",
+    "freight": "shipping",
+    "discount": "discount",
+    "discounts": "discount",
+    "grandtotal": "grand_total",
+    "grand_total": "grand_total",
+    "total": "grand_total",
+}
+
+_LINE_ITEM_FIELD_MAP: dict[str, str] = {
+    "sku": "sku",
+    "itemcode": "sku",
+    "item_code": "sku",
+    "productcode": "sku",
+    "product_code": "sku",
+    "description": "description",
+    "itemdescription": "description",
+    "item_description": "description",
+    "name": "description",
+    "detail": "description",
+    "quantity": "quantity",
+    "qty": "quantity",
+    "unit": "unit",
+    "units": "unit",
+    "unitprice": "unit_price",
+    "unit_price": "unit_price",
+    "taxamount": "tax_amount",
+    "tax_amount": "tax_amount",
+    "linetotal": "line_total",
+    "line_total": "line_total",
+    "amount": "line_total",
+    "total": "line_total",
+}
+
+
+def _normalize(text: str) -> str:
+    return "".join(ch.lower() for ch in text if ch.isalnum() or ch == "_")
+
+
+def _detect_header_row(ws: Worksheet) -> int | None:
+    """Return 1-indexed row number of the most likely header row, or None."""
+    # Scan first 20 rows; pick the first row with >=3 non-empty text cells
+    # that match at least one known field.
+    max_scan = min(20, ws.max_row)
+    for row_idx in range(1, max_scan + 1):
+        cells = [ws.cell(row=row_idx, column=c) for c in range(1, ws.max_column + 1)]
+        text_cells = [str(c.value).strip() for c in cells if c.value is not None and str(c.value).strip()]
+        if len(text_cells) < 3:
+            continue
+        # Count how many match known fields
+        matches = sum(1 for t in text_cells if _normalize(t) in _HEADER_FIELD_MAP or _normalize(t) in _LINE_ITEM_FIELD_MAP)
+        if matches >= 2:
+            return row_idx
+    return None
+
+
+def _build_sheet_mapping(ws: Worksheet, header_row: int) -> SheetMapping:
+    # Read column headers from the header row
+    columns: list[ColumnMapping] = []
+    for col_idx in range(1, ws.max_column + 1):
+        cell = ws.cell(row=header_row, column=col_idx)
+        raw = str(cell.value).strip() if cell.value is not None else ""
+        if not raw:
+            continue
+        norm = _normalize(raw)
+        source_kind: str
+        source_field: str | None = None
+        if norm in _HEADER_FIELD_MAP:
+            source_kind = "header"
+            source_field = _HEADER_FIELD_MAP[norm]
+        elif norm in _LINE_ITEM_FIELD_MAP:
+            source_kind = "line_item"
+            source_field = _LINE_ITEM_FIELD_MAP[norm]
+        else:
+            # Unknown column -> static (user will configure)
+            source_kind = "static"
+            source_field = None
+        columns.append(ColumnMapping(header_name=raw, source_kind=source_kind, source_field=source_field))
+
+    # Heuristic: if any line_item columns present, use LINE_ITEM granularity, else DOCUMENT
+    has_line_item = any(c.source_kind == "line_item" for c in columns)
+    row_granularity = RowGranularity.LINE_ITEM if has_line_item else RowGranularity.DOCUMENT
+
+    return SheetMapping(name=ws.title, row_granularity=row_granularity, header_row=header_row, columns=columns)
+
+
+def parse_template_workbook(content: bytes, suggested_name: str = "Template") -> MappingProfileInput:
+    """Parse an .xlsx Spreadsheet Template into a MappingProfileInput with auto-detected sheets/columns."""
+    wb = load_workbook(io.BytesIO(content), data_only=False)
+    sheets: list[SheetMapping] = []
+
+    for ws in wb.worksheets:
+        header_row = _detect_header_row(ws)
+        if header_row is None:
+            # Skip sheet with no recognizable header
+            continue
+        sheet_mapping = _build_sheet_mapping(ws, header_row)
+        if sheet_mapping.columns:
+            sheets.append(sheet_mapping)
+
+    if not sheets:
+        raise ValueError("No sheets with recognizable headers found in template.")
+
+    # Derive profile name from filename
+    name = suggested_name
+    if name.lower().endswith(".xlsx"):
+        name = name[:-5]
+    return MappingProfileInput(name=name, sheets=sheets)

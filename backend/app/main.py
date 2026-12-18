@@ -1,9 +1,11 @@
 import hashlib
 import io
+import json
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from openpyxl import load_workbook
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
@@ -11,7 +13,7 @@ from pypdf import PdfReader, PdfWriter
 
 from app import db
 from app.config import Settings
-from app.excel import generate_exported_workbook
+from app.excel import generate_exported_workbook, parse_template_workbook
 from app.extraction import ExtractionProvider, ExtractionWorker, GeminiExtractionProvider
 from app.models import (
     ApprovePassedResponse,
@@ -202,6 +204,26 @@ def create_app(
     @app.get("/api/mapping-profiles", response_model=list[MappingProfileResponse])
     def list_profiles() -> list[MappingProfileResponse]:
         return db.list_mapping_profiles(cfg.db_path)
+
+    @app.post("/api/mapping-profiles/template", status_code=201, response_model=MappingProfileResponse)
+    async def create_profile_from_template(
+        file: UploadFile = File(...),
+    ) -> MappingProfileResponse:
+        if file.content_type not in {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/octet-stream",
+            "application/x-zip-compressed",
+        }:
+            raise HTTPException(status_code=400, detail="Uploaded file is not an .xlsx Spreadsheet Template.")
+        content = await file.read()
+        try:
+            profile = parse_template_workbook(content, suggested_name=file.filename or "Template")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Could not parse .xlsx template: {exc}")
+        created = db.create_mapping_profile(cfg.db_path, profile, template_filename=file.filename or "template.xlsx")
+        return created
 
     @app.post("/api/mapping-profiles", status_code=201, response_model=MappingProfileResponse)
     def create_profile(payload: MappingProfileInput) -> MappingProfileResponse:
