@@ -222,7 +222,18 @@ def create_app(
             raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Could not parse .xlsx template: {exc}")
-        created = db.create_mapping_profile(cfg.db_path, profile, template_filename=file.filename or "template.xlsx")
+
+        # Persist the template workbook alongside the Mapping Profile
+        cfg.templates_dir.mkdir(parents=True, exist_ok=True)
+        template_id = str(uuid.uuid4())
+        template_path = cfg.templates_dir / f"{template_id}{Path(file.filename or 'template.xlsx').suffix}"
+        template_path.write_bytes(content)
+
+        created = db.create_mapping_profile(
+            cfg.db_path, profile,
+            template_filename=file.filename or "template.xlsx",
+            template_path=template_path,
+        )
         return created
 
     @app.post("/api/mapping-profiles", status_code=201, response_model=MappingProfileResponse)

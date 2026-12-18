@@ -14,5 +14,9 @@ class Settings:
         return self.data_dir / "uploads"
 
     @property
+    def templates_dir(self) -> Path:
+        return self.data_dir / "templates"
+
+    @property
     def db_path(self) -> Path:
         return self.data_dir / "app.db"
