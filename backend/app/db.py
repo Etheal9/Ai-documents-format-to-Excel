@@ -440,11 +440,13 @@ def list_approved_documents(db_path: Path) -> list[SourceDocumentResponse]:
 
 def _row_to_mapping_profile(row: sqlite3.Row) -> MappingProfileResponse:
     sheets = [SheetMapping.model_validate(s) for s in json.loads(row["sheets_json"])]
+    template_path = Path(row["template_path"]) if row["template_path"] else None
     return MappingProfileResponse(
         id=row["id"],
         name=row["name"],
         is_builtin=bool(row["is_builtin"]),
         template_filename=row["template_filename"],
+        template_path=template_path,
         sheets=sheets,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -527,9 +529,24 @@ def delete_mapping_profile(db_path: Path, profile_id: str) -> str:
         template_path = Path(row["template_path"]) if row["template_path"] else None
         conn.execute("DELETE FROM mapping_profiles WHERE id = ?", (profile_id,))
         conn.commit()
-    if template_path is not None and template_path.exists():
-        template_path.unlink(missing_ok=True)
+        if template_path is not None and template_path.exists():
+            template_path.unlink(missing_ok=True)
     return "ok"
+
+
+def clear_session(db_path: Path, uploads_dir: Path) -> None:
+    with get_connection(db_path) as conn:
+        # Delete all source documents and their files
+        conn.execute("DELETE FROM source_documents")
+        conn.commit()
+        # Delete all uploaded files from disk
+        for row in conn.execute("SELECT storage_path FROM uploads").fetchall():
+            file_path = Path(row[0])
+            if file_path.exists():
+                file_path.unlink(missing_ok=True)
+        # Delete all uploaded rows
+        conn.execute("DELETE FROM uploads")
+        conn.commit()
 
 
 def get_source_document_file(db_path: Path, doc_id: str) -> tuple[Path, str, str] | None:

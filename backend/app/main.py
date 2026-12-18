@@ -258,6 +258,11 @@ def create_app(
             raise HTTPException(status_code=400, detail="Built-in Mapping Profiles cannot be deleted.")
         return Response(status_code=204)
 
+    @app.post("/api/session/clear", status_code=204)
+    def clear_session() -> Response:
+        db.clear_session(cfg.db_path, cfg.uploads_dir)
+        return Response(status_code=204)
+
     @app.post("/api/export")
     def export_workbook(payload: ExportRequest) -> Response:
         profile = db.get_mapping_profile(cfg.db_path, payload.mapping_profile_id)
