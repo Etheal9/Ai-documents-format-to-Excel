@@ -104,3 +104,11 @@ export async function exportWorkbook(mappingProfileId: string): Promise<Blob> {
   }
   return res.blob();
 }
+
+export async function clearSession(): Promise<void> {
+  const res = await fetch('/api/session/clear', { method: 'POST' });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `Clear Session failed with status ${res.status}`);
+  }
+}

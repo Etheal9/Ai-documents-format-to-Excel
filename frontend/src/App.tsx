@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   approveAllPassed,
+  clearSession,
   createMappingProfile,
   deleteMappingProfile,
   exportWorkbook,
@@ -173,6 +174,16 @@ export default function App() {
     }
   }
 
+  async function handleClearSession() {
+    setError(null);
+    try {
+      await clearSession();
+      await refreshDocuments();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Clear Session failed');
+    }
+  }
+
   const approvedCount = documents.filter((d) => d.review_status === 'approved').length;
   const reviewingDoc = documents.find((d) => d.id === reviewingDocId) ?? null;
   const selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? null;
@@ -317,8 +328,16 @@ export default function App() {
                   >
                     Export Workbook ({approvedCount})
                   </button>
+
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => void handleClearSession()}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                Clear Session
+              </button>
             </div>
           </div>
 
