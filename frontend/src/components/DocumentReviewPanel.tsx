@@ -1,11 +1,26 @@
-import { useState } from 'react';
-import type { DocumentHeader, DocumentType, LineItem, SourceDocument, SourceDocumentUpdate } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import { setReviewStatus } from '../api';
+import type {
+  AuditStatus,
+  DocumentHeader,
+  DocumentType,
+  LineItem,
+  ReviewStatus,
+  SourceDocument,
+  SourceDocumentUpdate,
+} from '../types';
 
 interface Props {
   doc: SourceDocument;
   onSave: (docId: string, payload: SourceDocumentUpdate) => Promise<void>;
   onClose: () => void;
 }
+
+const AUDIT_BADGE: Record<AuditStatus, string> = {
+  passed: 'bg-emerald-100 text-emerald-800',
+  warning: 'bg-amber-100 text-amber-800',
+  mismatch: 'bg-rose-100 text-rose-800',
+};
 
 function parseOptionalNumber(raw: string): number | null {
   const trimmed = raw.trim();
@@ -22,20 +37,52 @@ export function DocumentReviewPanel({ doc, onSave, onClose }: Props) {
   );
   const [zoom, setZoom] = useState(100);
   const [saving, setSaving] = useState(false);
+  const [reviewStatus, setReviewStatusLocal] = useState<ReviewStatus>(doc.review_status ?? 'pending');
+  const [auditStatus, setAuditStatusLocal] = useState<AuditStatus | null>(doc.audit_status ?? null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const headerRef = useRef(header);
+  const lineItemsRef = useRef(lineItems);
+  const docTypeRef = useRef(docType);
+  headerRef.current = header;
+  lineItemsRef.current = lineItems;
+  docTypeRef.current = docType;
 
   const mismatchedSet = new Set(doc.audit_details?.mismatched_line_indices ?? []);
   const fileUrl = `/api/documents/${doc.id}/file`;
 
+  function buildPayload(): SourceDocumentUpdate {
+    return {
+      document_type: docTypeRef.current,
+      header: headerRef.current,
+      line_items: lineItemsRef.current,
+    };
+  }
+
+  async function commitSave() {
+    await onSave(doc.id, buildPayload());
+  }
+
+  function scheduleSave() {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      debounceRef.current = null;
+      void commitSave();
+    }, 400);
+  }
+
   function updateHeaderText(key: keyof DocumentHeader, value: string) {
     setHeader((prev) => ({ ...prev, [key]: value || null }));
+    scheduleSave();
   }
 
   function updateHeaderNumber(key: keyof DocumentHeader, value: string) {
     setHeader((prev) => ({ ...prev, [key]: parseOptionalNumber(value) }));
+    scheduleSave();
   }
 
   function updateLine(index: number, patch: Partial<Omit<LineItem, 'id' | 'position'>>) {
     setLineItems((prev) => prev.map((row, idx) => (idx === index ? { ...row, ...patch } : row)));
+    scheduleSave();
   }
 
   function addLine() {
@@ -43,21 +90,40 @@ export function DocumentReviewPanel({ doc, onSave, onClose }: Props) {
       ...prev,
       { sku: '', description: '', quantity: 1, unit: 'ea', unit_price: 0, tax_amount: null, line_total: 0 },
     ]);
+    scheduleSave();
   }
 
   function removeLine(index: number) {
     setLineItems((prev) => prev.filter((_, idx) => idx !== index));
+    scheduleSave();
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     setSaving(true);
     try {
-      await onSave(doc.id, { document_type: docType, header, line_items: lineItems });
+      await commitSave();
     } finally {
       setSaving(false);
     }
   }
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setReviewStatusLocal((doc.review_status ?? 'pending') as ReviewStatus);
+    if (doc.audit_status) {
+      setAuditStatusLocal(doc.audit_status);
+    }
+  }, [doc]);
 
   return (
     <section
@@ -70,6 +136,13 @@ export function DocumentReviewPanel({ doc, onSave, onClose }: Props) {
             Document Review: {doc.filename}
             {doc.page_number != null ? ` (Page ${doc.page_number})` : ''}
           </h2>
+          {auditStatus && (
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-medium uppercase ${AUDIT_BADGE[auditStatus]}`}
+            >
+              Audit: {auditStatus}
+            </span>
+          )}
           {doc.audit_details && doc.audit_details.notes.length > 0 && (
             <ul className="mt-1 list-disc pl-5 text-xs text-rose-700">
               {doc.audit_details.notes.map((note, idx) => (
@@ -248,6 +321,29 @@ export function DocumentReviewPanel({ doc, onSave, onClose }: Props) {
                 }`}
               />
             </label>
+          </div>
+
+          <div className="mb-4">
+            <label className="block text-xs font-medium text-slate-600">Review Status</label>
+            <select
+              aria-label="Review Status"
+              value={reviewStatus}
+              onChange={async (e) => {
+                const next = e.target.value as ReviewStatus;
+                setReviewStatusLocal(next);
+                try {
+                  const updated = await setReviewStatus(doc.id, next);
+                  setAuditStatusLocal(updated.audit_status ?? null);
+                } catch {
+                  // keep local state
+                }
+              }}
+              className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs text-slate-700"
+            >
+              <option value="pending">pending</option>
+              <option value="approved">approved</option>
+              <option value="excluded">excluded</option>
+            </select>
           </div>
 
           <div>
