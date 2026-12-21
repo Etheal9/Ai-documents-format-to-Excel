@@ -1,0 +1,13 @@
+fastapi>=0.100.0
+uvicorn[standard]>=0.24.0
+openpyxl>=3.1.0
+pypdf>=4.0.0
+google-genai>=1.0.0
+pydantic>=2.0.0
+httpx>=0.24.0
+anyio>=4.0.0
+
+# dev / test tools
+pytest>=8.0.0
+pytest-cov>=4.0.0
+langsmith>=0.1.0
